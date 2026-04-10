@@ -408,7 +408,7 @@ llamapad
 配置默认保存在：
 
 ```sh
-~/.config/llamapad/config.json
+./config.json
 ```
 
 其中也包含：
@@ -420,7 +420,7 @@ llamapad
 导出的聊天模板文件位于：
 
 ```sh
-~/.config/llamapad/templates/
+./templates/
 ```
 
 实例日志默认位于当前项目目录下：

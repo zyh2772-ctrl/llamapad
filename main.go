@@ -28,7 +28,6 @@ import (
 
 // --- Config persistence ---
 
-const configDir = ".config/llamapad"
 const configFile = "config.json"
 
 type config struct {
@@ -78,8 +77,11 @@ type modelProfile struct {
 var ctxSizes = []int{2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144}
 
 func configPath() string {
-	home, _ := os.UserHomeDir()
-	return filepath.Join(home, configDir, configFile)
+	wd, err := os.Getwd()
+	if err == nil {
+		return filepath.Join(wd, configFile)
+	}
+	return configFile
 }
 
 func configRootPath() string {
@@ -1173,11 +1175,23 @@ func tryStartupHealthCheck(client *http.Client, baseURL string) ([]string, error
 		return nil, fmt.Errorf("解析 /v1/models 失败：%w", err)
 	}
 	modelCount := len(payload.Data)
+	modelIDs := make([]string, 0, modelCount)
+	for _, item := range payload.Data {
+		if item.ID != "" {
+			modelIDs = append(modelIDs, item.ID)
+		}
+	}
 	if modelCount > 0 && payload.Data[0].ID != "" {
 		lines = append(lines, fmt.Sprintf("GET /v1/models -> 200 OK（%d 个模型，首个: %s）", modelCount, payload.Data[0].ID))
 	} else {
 		lines = append(lines, fmt.Sprintf("GET /v1/models -> 200 OK（%d 个模型）", modelCount))
 	}
+	lines = append(lines,
+		"API URL: "+baseURL,
+		"接口类型: OpenAI-compatible chat/completions/embeddings + health/models",
+		"模型ID: "+strings.Join(modelIDs, ", "),
+		"API Key: ",
+	)
 
 	return lines, nil
 }

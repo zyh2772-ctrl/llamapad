@@ -97,12 +97,12 @@ func matchMMProjForModel(modelPath string, mmprojPaths []string) string {
 	modelDir := filepath.Dir(modelPath)
 	bestPath := ""
 	bestScore := -1
+	modelName := strings.ToLower(filepath.Base(modelPath))
 	for _, mmprojPath := range mmprojPaths {
-		score := 0
-		if filepath.Dir(mmprojPath) == modelDir {
-			score += 100
+		if filepath.Dir(mmprojPath) != modelDir {
+			continue
 		}
-		modelName := strings.ToLower(filepath.Base(modelPath))
+		score := 100
 		projName := strings.ToLower(filepath.Base(mmprojPath))
 		for _, token := range []string{"qwen", "llava", "gemma", "vision", "vl", "claude"} {
 			if strings.Contains(modelName, token) && strings.Contains(projName, token) {
@@ -114,7 +114,7 @@ func matchMMProjForModel(modelPath string, mmprojPaths []string) string {
 			bestPath = mmprojPath
 		}
 	}
-	if bestScore <= 0 {
+	if bestScore < 100 {
 		return ""
 	}
 	return bestPath

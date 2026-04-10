@@ -169,6 +169,10 @@ func TestTryStartupHealthCheck(t *testing.T) {
 	if len(lines) < 3 {
 		t.Fatalf("expected detailed lines, got %v", lines)
 	}
+	joined := strings.Join(lines, "\n")
+	if !strings.Contains(joined, "API URL: "+server.URL) || !strings.Contains(joined, "模型ID: test-model") {
+		t.Fatalf("lines = %v", lines)
+	}
 }
 
 func TestShellQuote(t *testing.T) {
@@ -693,8 +697,17 @@ func TestMakeWorkflowName(t *testing.T) {
 }
 
 func TestSaveCurrentInstancesAsWorkflow(t *testing.T) {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
+	root := t.TempDir()
+	oldWd, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("getwd: %v", err)
+	}
+	if err := os.Chdir(root); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+	defer func() {
+		_ = os.Chdir(oldWd)
+	}()
 
 	m := initialModel()
 	m.instances = []managedInstance{{
