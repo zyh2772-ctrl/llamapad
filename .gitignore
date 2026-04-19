@@ -2,3 +2,10 @@
 /gpu日志.md
 /lm studio日志.md
 /访问方式.md
+
+# Local runtime artifacts
+/benchmarks/
+/logs/
+/config.json
+/coverage.out
+/templates/model-*.jinja
