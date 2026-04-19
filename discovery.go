@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -13,6 +14,8 @@ type discoveredModel struct {
 	display    string
 	mmprojPath string
 }
+
+var quantSuffixPattern = regexp.MustCompile(`(?i)([._-]i\d+)?[._-](q\d(_\d|_k(_[mslp])?)|bf16|f16|f32|fp16|fp32)$`)
 
 func hfCacheDir() string {
 	if v := os.Getenv("LLAMA_CACHE"); v != "" {
@@ -78,7 +81,7 @@ func scanGGUF(dir string, seen map[string]bool) []discoveredModel {
 		seen[real] = true
 		models = append(models, discoveredModel{
 			path:    path,
-			display: formatModelName(path, dir),
+			display: normalizeDisplayName(formatModelName(path, dir)),
 		})
 		return nil
 	})
@@ -149,17 +152,31 @@ func collectMMProjPaths(models []discoveredModel) []string {
 }
 
 func formatModelName(path, baseDir string) string {
-	rel, err := filepath.Rel(baseDir, path)
-	if err != nil {
-		return filepath.Base(path)
+	_ = baseDir
+	return normalizeDisplayName(strings.TrimSuffix(filepath.Base(path), filepath.Ext(path)))
+}
+
+func normalizeDisplayName(display string) string {
+	display = strings.TrimSpace(display)
+	if display == "" {
+		return display
 	}
-	parts := strings.Split(rel, string(filepath.Separator))
-	if len(parts) >= 1 && strings.HasPrefix(parts[0], "models--") {
-		repoStr := strings.TrimPrefix(parts[0], "models--")
-		repoStr = strings.ReplaceAll(repoStr, "--", "/")
-		return repoStr + " / " + filepath.Base(path)
+	for {
+		next := quantSuffixPattern.ReplaceAllString(display, "")
+		if next == display {
+			break
+		}
+		display = next
 	}
-	return rel
+	display = cleanDisplaySegment(display)
+	return display
+}
+
+func cleanDisplaySegment(part string) string {
+	part = strings.TrimSpace(part)
+	part = strings.Join(strings.Fields(part), " ")
+	part = strings.Trim(part, "-_/.")
+	return part
 }
 
 func discoverModels() []discoveredModel {
