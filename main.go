@@ -24,6 +24,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/mattn/go-runewidth"
 )
 
 // --- Config persistence ---
@@ -31,34 +32,42 @@ import (
 const configFile = "config.json"
 
 type config struct {
-	Model         string                  `json:"model"`
-	Host          string                  `json:"host"`
-	Port          string                  `json:"port"`
-	NGL           string                  `json:"ngl"`
-	Parallel      string                  `json:"parallel"`
-	Threads       string                  `json:"threads"`
-	ThreadsBatch  string                  `json:"threads_batch"`
-	CacheTypeK    string                  `json:"cache_type_k"`
-	CacheTypeV    string                  `json:"cache_type_v"`
-	Temp          string                  `json:"temp"`
-	TopK          string                  `json:"top_k"`
-	TopP          string                  `json:"top_p"`
-	RepeatPenalty string                  `json:"repeat_penalty"`
-	StopSequence  string                  `json:"stop_sequence"`
-	CtxIndex      int                     `json:"ctx_index"`
-	OverflowMode  string                  `json:"overflow_mode"`
-	SWAFull       bool                    `json:"swa_full"`
-	FlashAttn     bool                    `json:"flash_attn"`
-	Favorites     []string                `json:"favorites"`
-	Profiles      map[string]modelProfile `json:"profiles,omitempty"`
-	Workflows     []workflowDef           `json:"workflows,omitempty"`
+	Model                   string                            `json:"model"`
+	LaunchMode              string                            `json:"launch_mode"`
+	Host                    string                            `json:"host"`
+	Port                    string                            `json:"port"`
+	NGL                     string                            `json:"ngl"`
+	Parallel                string                            `json:"parallel"`
+	BatchSize               string                            `json:"batch_size"`
+	UBatchSize              string                            `json:"ubatch_size"`
+	Threads                 string                            `json:"threads"`
+	ThreadsBatch            string                            `json:"threads_batch"`
+	CacheTypeK              string                            `json:"cache_type_k"`
+	CacheTypeV              string                            `json:"cache_type_v"`
+	Temp                    string                            `json:"temp"`
+	TopK                    string                            `json:"top_k"`
+	TopP                    string                            `json:"top_p"`
+	RepeatPenalty           string                            `json:"repeat_penalty"`
+	StopSequence            string                            `json:"stop_sequence"`
+	CtxIndex                int                               `json:"ctx_index"`
+	OverflowMode            string                            `json:"overflow_mode"`
+	SWAFull                 bool                              `json:"swa_full"`
+	FlashAttn               bool                              `json:"flash_attn"`
+	Favorites               []string                          `json:"favorites"`
+	Profiles                map[string]modelProfile           `json:"profiles,omitempty"`
+	AutotuneRecommendations map[string]autotuneRecommendation `json:"autotune_recommendations,omitempty"`
+	BenchmarkContexts       []benchmarkContext                `json:"benchmark_contexts,omitempty"`
+	Workflows               []workflowDef                     `json:"workflows,omitempty"`
 }
 
 type modelProfile struct {
+	LaunchMode    string `json:"launch_mode"`
 	Host          string `json:"host"`
 	Port          string `json:"port"`
 	NGL           string `json:"ngl"`
 	Parallel      string `json:"parallel"`
+	BatchSize     string `json:"batch_size"`
+	UBatchSize    string `json:"ubatch_size"`
 	Threads       string `json:"threads"`
 	ThreadsBatch  string `json:"threads_batch"`
 	CacheTypeK    string `json:"cache_type_k"`
@@ -76,6 +85,13 @@ type modelProfile struct {
 
 var ctxSizes = []int{2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144}
 
+var cacheTypeOptions = []string{"f16", "bf16", "f32", "q8_0", "q5_0", "q5_1", "q4_0", "q4_1", "iq4_nl"}
+
+const (
+	launchModeStandard = "standard"
+	launchModeMinimal  = "minimal"
+)
+
 func configPath() string {
 	wd, err := os.Getwd()
 	if err == nil {
@@ -90,28 +106,36 @@ func configRootPath() string {
 
 func defaultConfig() config {
 	return config{
-		Host:         "0.0.0.0",
-		Port:         "11434",
-		NGL:          "auto",
-		Parallel:     "auto",
-		Threads:      "auto",
-		ThreadsBatch: "auto",
-		CacheTypeK:   "auto",
-		CacheTypeV:   "auto",
-		CtxIndex:     4, // 32768
-		OverflowMode: "shift",
-		SWAFull:      false,
-		FlashAttn:    true,
-		Profiles:     map[string]modelProfile{},
+		LaunchMode:              launchModeStandard,
+		Host:                    "0.0.0.0",
+		Port:                    "11434",
+		NGL:                     "auto",
+		Parallel:                "auto",
+		BatchSize:               "auto",
+		UBatchSize:              "auto",
+		Threads:                 "auto",
+		ThreadsBatch:            "auto",
+		CacheTypeK:              "f16",
+		CacheTypeV:              "f16",
+		CtxIndex:                4, // 32768
+		OverflowMode:            "shift",
+		SWAFull:                 false,
+		FlashAttn:               true,
+		Profiles:                map[string]modelProfile{},
+		AutotuneRecommendations: map[string]autotuneRecommendation{},
+		BenchmarkContexts:       []benchmarkContext{},
 	}
 }
 
 func modelProfileFromConfig(cfg config) modelProfile {
 	return modelProfile{
+		LaunchMode:    cfg.LaunchMode,
 		Host:          cfg.Host,
 		Port:          cfg.Port,
 		NGL:           cfg.NGL,
 		Parallel:      cfg.Parallel,
+		BatchSize:     cfg.BatchSize,
+		UBatchSize:    cfg.UBatchSize,
 		Threads:       cfg.Threads,
 		ThreadsBatch:  cfg.ThreadsBatch,
 		CacheTypeK:    cfg.CacheTypeK,
@@ -130,9 +154,12 @@ func modelProfileFromConfig(cfg config) modelProfile {
 
 func applyProfileToConfig(cfg *config, profile modelProfile) {
 	cfg.Host = profile.Host
+	cfg.LaunchMode = normalizeLaunchMode(profile.LaunchMode)
 	cfg.Port = profile.Port
 	cfg.NGL = profile.NGL
 	cfg.Parallel = profile.Parallel
+	cfg.BatchSize = profile.BatchSize
+	cfg.UBatchSize = profile.UBatchSize
 	cfg.Threads = profile.Threads
 	cfg.ThreadsBatch = profile.ThreadsBatch
 	cfg.CacheTypeK = profile.CacheTypeK
@@ -153,6 +180,7 @@ func normalizeConfig(cfg config) config {
 	if cfg.Host == "" {
 		cfg.Host = defaults.Host
 	}
+	cfg.LaunchMode = normalizeLaunchMode(cfg.LaunchMode)
 	if cfg.Port == "" {
 		cfg.Port = defaults.Port
 	}
@@ -161,6 +189,12 @@ func normalizeConfig(cfg config) config {
 	}
 	if cfg.Parallel == "" {
 		cfg.Parallel = defaults.Parallel
+	}
+	if cfg.BatchSize == "" {
+		cfg.BatchSize = defaults.BatchSize
+	}
+	if cfg.UBatchSize == "" {
+		cfg.UBatchSize = defaults.UBatchSize
 	}
 	if cfg.Threads == "" {
 		cfg.Threads = defaults.Threads
@@ -183,7 +217,14 @@ func normalizeConfig(cfg config) config {
 	if cfg.Profiles == nil {
 		cfg.Profiles = map[string]modelProfile{}
 	}
+	if cfg.AutotuneRecommendations == nil {
+		cfg.AutotuneRecommendations = map[string]autotuneRecommendation{}
+	}
+	if cfg.BenchmarkContexts == nil {
+		cfg.BenchmarkContexts = []benchmarkContext{}
+	}
 	for key, profile := range cfg.Profiles {
+		profile.LaunchMode = normalizeLaunchMode(profile.LaunchMode)
 		if profile.Host == "" {
 			profile.Host = cfg.Host
 		}
@@ -196,18 +237,20 @@ func normalizeConfig(cfg config) config {
 		if profile.Parallel == "" {
 			profile.Parallel = defaults.Parallel
 		}
+		if profile.BatchSize == "" {
+			profile.BatchSize = defaults.BatchSize
+		}
+		if profile.UBatchSize == "" {
+			profile.UBatchSize = defaults.UBatchSize
+		}
 		if profile.Threads == "" {
 			profile.Threads = defaults.Threads
 		}
 		if profile.ThreadsBatch == "" {
 			profile.ThreadsBatch = defaults.ThreadsBatch
 		}
-		if profile.CacheTypeK == "" {
-			profile.CacheTypeK = defaults.CacheTypeK
-		}
-		if profile.CacheTypeV == "" {
-			profile.CacheTypeV = defaults.CacheTypeV
-		}
+		profile.CacheTypeK = normalizeCacheTypeSelection(profile.CacheTypeK)
+		profile.CacheTypeV = normalizeCacheTypeSelection(profile.CacheTypeV)
 		if profile.OverflowMode == "" {
 			profile.OverflowMode = defaults.OverflowMode
 		}
@@ -221,6 +264,8 @@ func normalizeConfig(cfg config) config {
 			cfg.Profiles[cfg.Model] = modelProfileFromConfig(cfg)
 		}
 	}
+	cfg.CacheTypeK = normalizeCacheTypeSelection(cfg.CacheTypeK)
+	cfg.CacheTypeV = normalizeCacheTypeSelection(cfg.CacheTypeV)
 	return cfg
 }
 
@@ -260,23 +305,26 @@ type healthCheckMsg struct {
 	ready      bool
 	status     string
 	lines      []string
+	modelIDs   []string
 	err        error
 }
 
 type managedInstance struct {
-	ID           int
-	ModelPath    string
-	DisplayName  string
-	Spec         LaunchSpec
-	Host         string
-	Port         string
-	LogPath      string
-	Status       string
-	HealthStatus string
-	Benchmark    string
-	PID          int
-	StartedAt    time.Time
-	cmd          *exec.Cmd
+	ID             int
+	ModelPath      string
+	DisplayName    string
+	BackendModelID string
+	Spec           LaunchSpec
+	Host           string
+	Port           string
+	LogPath        string
+	Status         string
+	HealthStatus   string
+	Benchmark      string
+	Validation     runtimeValidation
+	PID            int
+	StartedAt      time.Time
+	cmd            *exec.Cmd
 }
 
 // --- Focus fields ---
@@ -287,6 +335,8 @@ const (
 	fieldPort
 	fieldNGL
 	fieldParallel
+	fieldBatchSize
+	fieldUBatchSize
 	fieldThreads
 	fieldThreadsBatch
 	fieldCacheTypeK
@@ -296,10 +346,12 @@ const (
 	fieldTopK
 	fieldTopP
 	fieldRepeatPenalty
+	fieldLaunchMode
 	fieldCtx
 	fieldOverflowMode
 	fieldSWAFull
 	fieldFlashAttn
+	fieldBenchmarkPreset
 	fieldInstances
 	fieldLaunch
 	fieldStop
@@ -333,6 +385,7 @@ var (
 type model struct {
 	inputs            formInputs
 	ctxIndex          int
+	launchMode        string
 	overflowMode      string
 	swaFull           bool
 	flashAttn         bool
@@ -356,24 +409,27 @@ type model struct {
 	profileLoaded     bool
 
 	// Autoloaded models
-	localModels      []discoveredModel
-	modelIndex       int // -1 = custom/typed, 0..n = index into localModels
-	modelsLoading    bool
-	metadata         modelMetadata
-	metadataPath     string
-	metadataErr      string
-	metadataLoading  bool
-	instances        []managedInstance
-	selectedInstance int
-	nextInstanceID   int
-	instanceLoggers  map[int]*instanceLogger
-	benchmarkQueue   []int
-	benchmarkActive  bool
-	benchmarkResults map[int]benchmarkMeasurement
-	showPlayground   bool
-	playgroundInput  textinput.Model
-	playgroundOutput string
-	playgroundBusy   bool
+	localModels          []discoveredModel
+	modelIndex           int // -1 = custom/typed, 0..n = index into localModels
+	modelsLoading        bool
+	metadata             modelMetadata
+	metadataPath         string
+	metadataErr          string
+	metadataLoading      bool
+	instances            []managedInstance
+	selectedInstance     int
+	nextInstanceID       int
+	instanceLoggers      map[int]*instanceLogger
+	benchmarkQueue       []int
+	benchmarkActive      bool
+	benchmarkPresetIndex int
+	benchmarkResults     map[int]benchmarkMeasurement
+	autotuneActive       bool
+	autotuneSession      *autotuneSession
+	showPlayground       bool
+	playgroundInput      textinput.Model
+	playgroundOutput     string
+	playgroundBusy       bool
 }
 
 type formInputs struct {
@@ -382,6 +438,8 @@ type formInputs struct {
 	port          textinput.Model
 	ngl           textinput.Model
 	parallel      textinput.Model
+	batchSize     textinput.Model
+	ubatchSize    textinput.Model
 	threads       textinput.Model
 	threadsBatch  textinput.Model
 	cacheTypeK    textinput.Model
@@ -393,6 +451,112 @@ type formInputs struct {
 	repeatPenalty textinput.Model
 }
 
+func wrapHelpSegment(text string, maxWidth int) []string {
+	if maxWidth <= 0 || runewidth.StringWidth(text) <= maxWidth {
+		return []string{text}
+	}
+
+	var lines []string
+	var current strings.Builder
+	currentWidth := 0
+
+	flush := func() {
+		if current.Len() == 0 {
+			return
+		}
+		lines = append(lines, strings.TrimRight(current.String(), " "))
+		current.Reset()
+		currentWidth = 0
+	}
+
+	for _, r := range text {
+		if r == '\n' {
+			flush()
+			continue
+		}
+
+		runeWidth := runewidth.RuneWidth(r)
+		if currentWidth > 0 && currentWidth+runeWidth > maxWidth {
+			flush()
+			if r == ' ' {
+				continue
+			}
+		}
+
+		current.WriteRune(r)
+		currentWidth += runeWidth
+	}
+
+	flush()
+	if len(lines) == 0 {
+		return []string{text}
+	}
+
+	return lines
+}
+
+func renderWrappedHelpLine(help string, maxWidth int) string {
+	const prefix = "  "
+
+	availableWidth := maxWidth - runewidth.StringWidth(prefix)
+	if availableWidth < 12 {
+		availableWidth = 12
+	}
+
+	segments := strings.Split(help, "  ")
+	lines := make([]string, 0, len(segments))
+	current := ""
+
+	var appendSegment func(string)
+	appendSegment = func(segment string) {
+		segment = strings.TrimSpace(segment)
+		if segment == "" {
+			return
+		}
+
+		if current == "" {
+			wrapped := wrapHelpSegment(segment, availableWidth)
+			if len(wrapped) == 1 {
+				current = wrapped[0]
+				return
+			}
+
+			lines = append(lines, wrapped[:len(wrapped)-1]...)
+			current = wrapped[len(wrapped)-1]
+			return
+		}
+
+		candidate := current + "  " + segment
+		if runewidth.StringWidth(candidate) <= availableWidth {
+			current = candidate
+			return
+		}
+
+		lines = append(lines, current)
+		current = ""
+		appendSegment(segment)
+	}
+
+	for _, segment := range segments {
+		appendSegment(segment)
+	}
+
+	if current != "" {
+		lines = append(lines, current)
+	}
+
+	if len(lines) == 0 {
+		lines = []string{help}
+	}
+
+	styledLines := make([]string, 0, len(lines))
+	for _, line := range lines {
+		styledLines = append(styledLines, prefix+helpStyle.Render(line))
+	}
+
+	return strings.Join(styledLines, "\n")
+}
+
 func (f *formInputs) list() []*textinput.Model {
 	return []*textinput.Model{
 		&f.model,
@@ -400,6 +564,8 @@ func (f *formInputs) list() []*textinput.Model {
 		&f.port,
 		&f.ngl,
 		&f.parallel,
+		&f.batchSize,
+		&f.ubatchSize,
 		&f.threads,
 		&f.threadsBatch,
 		&f.cacheTypeK,
@@ -417,6 +583,58 @@ func (m *model) currentCtxSize() int {
 		return 0
 	}
 	return ctxSizes[m.ctxIndex]
+}
+
+func cacheTypeOptionIndex(value string) int {
+	normalized := normalizeCacheTypeSelection(value)
+	for i, option := range cacheTypeOptions {
+		if option == normalized {
+			return i
+		}
+	}
+	return 0
+}
+
+func cycleCacheType(value string, step int) string {
+	idx := cacheTypeOptionIndex(value)
+	idx = (idx + step + len(cacheTypeOptions)) % len(cacheTypeOptions)
+	return cacheTypeOptions[idx]
+}
+
+func renderCacheTypeSelector(value string) string {
+	current := normalizeCacheTypeSelection(value)
+	parts := make([]string, 0, len(cacheTypeOptions))
+	for _, option := range cacheTypeOptions {
+		if option == current {
+			parts = append(parts, lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("39")).Render("["+option+"]"))
+		} else {
+			parts = append(parts, lipgloss.NewStyle().Foreground(lipgloss.Color("241")).Render(" "+option+" "))
+		}
+	}
+	return strings.Join(parts, " ")
+}
+
+func normalizeLaunchMode(value string) string {
+	switch strings.TrimSpace(strings.ToLower(value)) {
+	case launchModeMinimal:
+		return launchModeMinimal
+	default:
+		return launchModeStandard
+	}
+}
+
+func launchModeLabel(value string) string {
+	if normalizeLaunchMode(value) == launchModeMinimal {
+		return "最少参数"
+	}
+	return "标准"
+}
+
+func toggleLaunchMode(value string) string {
+	if normalizeLaunchMode(value) == launchModeMinimal {
+		return launchModeStandard
+	}
+	return launchModeMinimal
 }
 
 func overflowModeLabel(mode string) string {
@@ -475,6 +693,196 @@ func (m *model) selectedRunningInstance() *managedInstance {
 	return nil
 }
 
+func (m *model) currentAutotuneBaseSpec() LaunchSpec {
+	return m.resolvedLaunchSpec()
+}
+
+func (m *model) currentAutotuneProfile() autotuneProfile {
+	return autotuneProfileForBenchmarkPreset(m.currentBenchmarkPreset())
+}
+
+func (m *model) startAutotuneForSelectedModel() tea.Cmd {
+	base := m.currentAutotuneBaseSpec()
+	if err := validateRequiredFile(base.ModelPath); err != nil {
+		m.err = err.Error()
+		return nil
+	}
+	profile := m.currentAutotuneProfile()
+	candidates := generateAutotuneCandidates(profile, base)
+	if len(candidates) == 0 {
+		m.err = "没有可执行的自动调优候选"
+		return nil
+	}
+	for i, preset := range benchmarkPresets {
+		if preset.Key == profile.BenchmarkPresetKey {
+			m.benchmarkPresetIndex = i
+			break
+		}
+	}
+	m.autotuneActive = true
+	m.autotuneSession = &autotuneSession{
+		ProfileKey:     profile.Key,
+		ProfileName:    profile.Name,
+		ModelPath:      base.ModelPath,
+		Status:         "running",
+		CandidateIndex: 0,
+		Candidates:     candidates,
+	}
+	m.err = ""
+	m.logLines = append(m.logLines, "", fmt.Sprintf("自动调优开始：%s，共 %d 组候选", profile.Name, len(candidates)))
+	m.viewport.SetContent(strings.Join(m.logLines, "\n"))
+	m.viewport.GotoBottom()
+	return m.startNextAutotuneCandidate()
+}
+
+func (m *model) applyBestAutotuneCandidate() {
+	if m.autotuneSession == nil {
+		m.err = "当前没有自动调优结果可应用"
+		return
+	}
+	best, ok := bestAutotuneResult(m.autotuneSession.Results)
+	if !ok || !best.LaunchSucceeded || !best.HealthSucceeded || !best.BenchmarkSucceeded {
+		m.err = "当前没有可应用的自动调优推荐"
+		return
+	}
+	for i, size := range ctxSizes {
+		if size == best.Candidate.CtxSize {
+			m.ctxIndex = i
+			break
+		}
+	}
+	m.inputs.cacheTypeK.SetValue(best.Candidate.CacheTypeK)
+	m.inputs.cacheTypeV.SetValue(best.Candidate.CacheTypeV)
+	m.err = ""
+	m.logLines = append(m.logLines, "", "已应用最佳参数：", describeAutotuneRecommendation(best))
+	m.viewport.SetContent(strings.Join(m.logLines, "\n"))
+	m.viewport.GotoBottom()
+}
+
+func (m *model) stopAutotuneInstance(instanceID int) {
+	if m.autotuneSession != nil && m.autotuneSession.ActiveInstanceID == instanceID {
+		m.autotuneSession.ActiveInstanceID = 0
+	}
+	m.stopInstance(instanceID)
+}
+
+func (m *model) recordAutotuneResult(instanceID int, benchmark benchmarkMeasurement, benchmarkErr error) {
+	if !m.autotuneActive || m.autotuneSession == nil {
+		return
+	}
+	if m.autotuneSession.CandidateIndex >= len(m.autotuneSession.Candidates) {
+		return
+	}
+	candidate := m.autotuneSession.Candidates[m.autotuneSession.CandidateIndex]
+	result := autotuneRunResult{
+		Candidate:          candidate,
+		LaunchSucceeded:    true,
+		HealthSucceeded:    true,
+		BenchmarkSucceeded: benchmarkErr == nil,
+		Benchmark:          benchmark,
+	}
+	if inst := m.managedInstanceByID(instanceID); inst != nil {
+		result.Validation = inst.Validation
+	}
+	if benchmarkErr != nil {
+		result.FailureReason = benchmarkErr.Error()
+	}
+	result.Score = scoreAutotuneResult(result)
+	m.autotuneSession.Results = append(m.autotuneSession.Results, result)
+}
+
+func (m *model) appendAutotuneSummary() {
+	if m.autotuneSession == nil {
+		return
+	}
+	ranked := rankAutotuneResults(m.autotuneSession.Results)
+	if len(ranked) > 0 {
+		m.autotuneSession.BestCandidateID = ranked[0].Candidate.ID
+	}
+	m.logLines = append(m.logLines, "", "自动调优完成：")
+	for i, result := range ranked {
+		m.logLines = append(m.logLines, fmt.Sprintf("%d. %s", i+1, summarizeAutotuneResult(result)))
+	}
+	if best, ok := bestAutotuneResult(m.autotuneSession.Results); ok {
+		recommendation := recommendationFromRunResult(m.autotuneSession.ModelPath, m.autotuneSession.ProfileKey, best, time.Now())
+		recommendation.ProfileName = m.autotuneSession.ProfileName
+		m.persistAutotuneRecommendation(recommendation)
+		m.logLines = append(m.logLines, "", describeAutotuneRecommendation(best), "提示：按 ctrl+a 可应用最佳参数")
+	}
+	m.viewport.SetContent(strings.Join(m.logLines, "\n"))
+	m.viewport.GotoBottom()
+}
+
+func (m *model) startNextAutotuneCandidate() tea.Cmd {
+	if !m.autotuneActive || m.autotuneSession == nil {
+		return nil
+	}
+	base := m.currentAutotuneBaseSpec()
+	for m.autotuneSession.CandidateIndex < len(m.autotuneSession.Candidates) {
+		candidate := m.autotuneSession.Candidates[m.autotuneSession.CandidateIndex]
+		spec := applyAutotuneCandidate(base, candidate)
+		m.logLines = append(m.logLines, "", fmt.Sprintf("自动调优 %d/%d：ctx=%d cache-k=%s cache-v=%s", m.autotuneSession.CandidateIndex+1, len(m.autotuneSession.Candidates), candidate.CtxSize, candidate.CacheTypeK, candidate.CacheTypeV))
+		m.viewport.SetContent(strings.Join(m.logLines, "\n"))
+		m.viewport.GotoBottom()
+		activeInstanceID := m.nextInstanceID
+		cmd := m.launchSpec(spec)
+		if cmd != nil {
+			m.autotuneSession.ActiveInstanceID = activeInstanceID
+			return cmd
+		}
+		result := autotuneRunResult{
+			Candidate:       candidate,
+			FailureReason:   m.err,
+			LaunchSucceeded: false,
+		}
+		result.Score = scoreAutotuneResult(result)
+		m.autotuneSession.Results = append(m.autotuneSession.Results, result)
+		m.autotuneSession.CandidateIndex++
+	}
+	m.autotuneSession.Status = "completed"
+	m.appendAutotuneSummary()
+	m.autotuneActive = false
+	return nil
+}
+
+func (m *model) currentBenchmarkPreset() benchmarkPreset {
+	return benchmarkPresetAt(m.benchmarkPresetIndex)
+}
+
+func formatBenchmarkTimestamp(ts time.Time) string {
+	if ts.IsZero() {
+		return "未知"
+	}
+	return ts.Format("2006-01-02 15:04:05")
+}
+
+func (m *model) selectedBenchmarkDetailsView() string {
+	inst := m.selectedManagedInstance()
+	if inst == nil {
+		return ""
+	}
+	result, ok := m.benchmarkResults[inst.ID]
+	if !ok {
+		if strings.TrimSpace(inst.Benchmark) == "" {
+			return ""
+		}
+		return hintStyle.Render("暂无结构化测速结果")
+	}
+
+	lines := []string{
+		favStyle.Render("测速详情"),
+		hintStyle.Render(fmt.Sprintf("实例#%d %s", inst.ID, inst.DisplayName)),
+		hintStyle.Render("模板: " + fallbackBenchmarkValue(result.TemplateName)),
+		hintStyle.Render("开始: " + formatBenchmarkTimestamp(result.StartedAt)),
+		hintStyle.Render("结束: " + formatBenchmarkTimestamp(result.FinishedAt)),
+		hintStyle.Render(fmt.Sprintf("冷启动: %.2fs | PP: %.2fs | TG: %.2fs | 总耗时: %.2fs", result.ColdStart.Seconds(), result.PPDuration.Seconds(), result.TGDuration.Seconds(), result.Total.Seconds())),
+		hintStyle.Render(fmt.Sprintf("生成 token: %d | TPS: %.1f tok/s", result.CompletionTokens, result.TokensPerSecond)),
+		hintStyle.Render("参数: " + result.Config.summary()),
+	}
+
+	return strings.Join(lines, "\n")
+}
+
 func (m *model) instanceDisplayName(path string) string {
 	for _, dm := range m.localModels {
 		if dm.path == path {
@@ -482,6 +890,30 @@ func (m *model) instanceDisplayName(path string) string {
 		}
 	}
 	return filepath.Base(path)
+}
+
+func (inst managedInstance) apiModelID() string {
+	if strings.TrimSpace(inst.BackendModelID) != "" {
+		return strings.TrimSpace(inst.BackendModelID)
+	}
+	if strings.TrimSpace(inst.Spec.BackendModelID) != "" {
+		return strings.TrimSpace(inst.Spec.BackendModelID)
+	}
+	return strings.TrimSpace(inst.ModelPath)
+}
+
+func (m *model) selectedAPIModelID() string {
+	if inst := m.selectedManagedInstance(); inst != nil {
+		return inst.apiModelID()
+	}
+	return strings.TrimSpace(m.inputs.model.Value())
+}
+
+func primaryModelID(modelIDs []string) string {
+	if len(modelIDs) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(modelIDs[0])
 }
 
 func (m *model) instanceLogPrefix(inst managedInstance) string {
@@ -636,16 +1068,17 @@ func (m *model) startBenchmarkFor(instanceID int) tea.Cmd {
 	if inst == nil || inst.cmd == nil {
 		return nil
 	}
+	preset := m.currentBenchmarkPreset()
 	m.benchmarkActive = true
 	m.updateInstance(instanceID, func(item *managedInstance) {
-		item.Benchmark = "测速中"
+		item.Benchmark = "测速中（" + preset.Name + "）"
 	})
-	line := fmt.Sprintf("实例#%d 开始测速", instanceID)
+	line := fmt.Sprintf("实例#%d 开始测速（模板：%s）", instanceID, preset.Name)
 	m.logLines = append(m.logLines, "", line)
 	m.writeInstanceLog(instanceID, line)
 	m.viewport.SetContent(strings.Join(m.logLines, "\n"))
 	m.viewport.GotoBottom()
-	return runBenchmarkCmd(*inst)
+	return runBenchmarkCmd(*inst, preset)
 }
 
 func (m *model) appendBenchmarkSummary() {
@@ -668,9 +1101,14 @@ func (m *model) appendBenchmarkSummary() {
 	})
 	m.logLines = append(m.logLines, "", "批量测速汇总排行：")
 	for idx, row := range rows {
-		line := fmt.Sprintf("%d. 实例#%d %s | 冷启动 %.2fs | TTFT %.2fs | TPS %.1f tok/s", idx+1, row.id, row.name, row.result.ColdStart.Seconds(), row.result.TTFT.Seconds(), row.result.TokensPerSecond)
+		line := fmt.Sprintf("%d. 实例#%d %s | 模板 %s | 冷启动 %.2fs | PP %.2fs | TG %.2fs | TPS %.1f tok/s", idx+1, row.id, row.name, fallbackBenchmarkValue(row.result.TemplateName), row.result.ColdStart.Seconds(), row.result.PPDuration.Seconds(), row.result.TGDuration.Seconds(), row.result.TokensPerSecond)
 		m.logLines = append(m.logLines, line)
 		m.writeInstanceLog(row.id, line)
+		if summary := row.result.Config.summary(); summary != "" {
+			configLine := fmt.Sprintf("   参数：%s", summary)
+			m.logLines = append(m.logLines, configLine)
+			m.writeInstanceLog(row.id, configLine)
+		}
 	}
 	m.viewport.SetContent(strings.Join(m.logLines, "\n"))
 	m.viewport.GotoBottom()
@@ -732,7 +1170,7 @@ func isPortAvailable(host string, port int) (bool, error) {
 	return true, nil
 }
 
-func (m *model) riskWarnings() []string {
+func (m *model) predictedRiskWarnings() []string {
 	if m.metadata.FileSizeBytes <= 0 {
 		return nil
 	}
@@ -753,33 +1191,87 @@ func (m *model) riskWarnings() []string {
 	warnings := make([]string, 0, 5)
 
 	if budgetGiB > 0 && totalGiB > budgetGiB {
-		warnings = append(warnings, fmt.Sprintf("高风险：预计占用 %.1f GB，超过当前保守预算 %.1f GB", totalGiB, budgetGiB))
+		warnings = append(warnings, fmt.Sprintf("预估高风险：预计占用 %.1f GB，超过当前保守预算 %.1f GB", totalGiB, budgetGiB))
 	} else if budgetGiB > 0 && totalGiB > budgetGiB*0.85 {
-		warnings = append(warnings, fmt.Sprintf("注意：预计占用 %.1f GB，已接近当前保守预算 %.1f GB", totalGiB, budgetGiB))
+		warnings = append(warnings, fmt.Sprintf("预估注意：预计占用 %.1f GB，已接近当前保守预算 %.1f GB，建议关注启动日志中的内存 fit 结果", totalGiB, budgetGiB))
 	}
 
 	if ctx >= 262144 && sizeGB >= 12 {
-		warnings = append(warnings, fmt.Sprintf("高风险：当前 %dk ctx + %.1f GB 模型，KV cache 和内存压力很高，可能启动失败或明显变慢", ctx/1024, sizeGB))
+		warnings = append(warnings, fmt.Sprintf("预估高风险：当前 %dk ctx + %.1f GB 模型，KV cache 和内存压力很高", ctx/1024, sizeGB))
 	} else if ctx >= 131072 && sizeGB >= 10 {
-		warnings = append(warnings, fmt.Sprintf("注意：当前 %dk ctx + %.1f GB 模型会显著增加内存占用", ctx/1024, sizeGB))
+		warnings = append(warnings, fmt.Sprintf("预估注意：当前 %dk ctx + %.1f GB 模型会显著增加内存占用", ctx/1024, sizeGB))
 	} else if ctx >= 65536 && sizeGB >= 20 {
-		warnings = append(warnings, fmt.Sprintf("注意：%.1f GB 大模型配合 %dk ctx，启动后内存占用会很重", sizeGB, ctx/1024))
+		warnings = append(warnings, fmt.Sprintf("预估注意：%.1f GB 大模型配合 %dk ctx，占用较高，建议关注启动后的 fit 与 KV 日志", sizeGB, ctx/1024))
 	}
 
 	if ngl >= 90 && sizeGB >= 18 {
-		warnings = append(warnings, fmt.Sprintf("高风险：GPU层=%d 接近全上卡，%.1f GB 模型可能挤爆显存/统一内存", ngl, sizeGB))
+		warnings = append(warnings, fmt.Sprintf("预估高风险：GPU层=%d 接近全上卡，%.1f GB 模型在小内存机器上可能压力过高", ngl, sizeGB))
 	} else if ngl >= 60 && sizeGB >= 24 {
-		warnings = append(warnings, fmt.Sprintf("注意：GPU层=%d 对 %.1f GB 模型偏高，可能启动失败或回退", ngl, sizeGB))
+		warnings = append(warnings, fmt.Sprintf("预估注意：GPU层=%d 对 %.1f GB 模型偏高，建议关注是否全部成功上 GPU", ngl, sizeGB))
 	}
 
 	if (strings.Contains(quant, "Q8") || strings.Contains(quant, "F16") || strings.Contains(quant, "BF16")) && sizeGB >= 20 {
-		warnings = append(warnings, fmt.Sprintf("注意：当前量化 %s 较重，建议在高 ctx 场景下预留更多内存", quant))
+		warnings = append(warnings, fmt.Sprintf("预估注意：当前量化 %s 较重，建议在高 ctx 场景下预留更多内存", quant))
 	}
 	if kvGiB > 0 && kvGiB >= sizeGB*0.5 {
-		warnings = append(warnings, fmt.Sprintf("注意：预计 KV cache 占用 %.1f GB，已接近模型权重体积的一半", kvGiB))
+		warnings = append(warnings, fmt.Sprintf("预估注意：预计 KV cache 占用 %.1f GB，已接近模型权重体积的一半", kvGiB))
 	}
 
 	return warnings
+}
+
+func hasStrongRuntimeSuccess(v runtimeValidation) bool {
+	return v.MetalEnabled && v.FitSucceeded && v.GPULayersTotal > 0 && v.GPULayersOffloaded == v.GPULayersTotal && !v.PartialOffload && !v.CPUFallbackDetected && !v.StartupFailed
+}
+
+func validatedRuntimeMessages(inst managedInstance) []string {
+	v := inst.Validation
+	messages := make([]string, 0, 10)
+	if v.MetalEnabled {
+		device := v.MetalDeviceName
+		if strings.TrimSpace(device) == "" {
+			device = "Metal"
+		}
+		messages = append(messages, fmt.Sprintf("已验证：Metal 路径正常（%s）", device))
+	}
+	if v.FitSucceeded {
+		messages = append(messages, "已验证：参数成功 fit 到设备内存")
+	}
+	if v.ProjectedMiB > 0 && v.FreeMiB > 0 {
+		messages = append(messages, fmt.Sprintf("已验证：预计使用 %d MiB，可用 %d MiB", v.ProjectedMiB, v.FreeMiB))
+	}
+	if v.RemainingMiB > 0 {
+		messages = append(messages, fmt.Sprintf("已验证：剩余约 %d MiB，余量充足", v.RemainingMiB))
+	}
+	if v.GPULayersTotal > 0 {
+		if v.GPULayersOffloaded == v.GPULayersTotal {
+			messages = append(messages, fmt.Sprintf("已验证：%d/%d 层成功上 GPU", v.GPULayersOffloaded, v.GPULayersTotal))
+		} else if v.GPULayersOffloaded > 0 {
+			messages = append(messages, fmt.Sprintf("警告：仅 %d/%d 层上 GPU，已发生部分回退", v.GPULayersOffloaded, v.GPULayersTotal))
+		}
+	}
+	for _, note := range v.ValidationNotes {
+		messages = append(messages, "信息："+note)
+	}
+	for _, warning := range v.ValidationWarnings {
+		messages = append(messages, "警告："+warning)
+	}
+	for _, err := range v.ValidationErrors {
+		messages = append(messages, "错误："+err)
+	}
+	return messages
+}
+
+func (m *model) effectiveRiskWarnings() []string {
+	inst := m.selectedManagedInstance()
+	if inst == nil {
+		return m.predictedRiskWarnings()
+	}
+	validated := validatedRuntimeMessages(*inst)
+	if hasStrongRuntimeSuccess(inst.Validation) {
+		return validated
+	}
+	return append(m.predictedRiskWarnings(), validated...)
 }
 
 func initialModel() *model {
@@ -800,29 +1292,33 @@ func initialModel() *model {
 			port:          mkInput("11434", cfg.Port),
 			ngl:           mkInput("auto", cfg.NGL),
 			parallel:      mkInput("auto", cfg.Parallel),
+			batchSize:     mkInput("auto", cfg.BatchSize),
+			ubatchSize:    mkInput("auto", cfg.UBatchSize),
 			threads:       mkInput("auto", cfg.Threads),
 			threadsBatch:  mkInput("auto", cfg.ThreadsBatch),
-			cacheTypeK:    mkInput("auto", cfg.CacheTypeK),
-			cacheTypeV:    mkInput("auto", cfg.CacheTypeV),
+			cacheTypeK:    mkInput("f16", normalizeCacheTypeSelection(cfg.CacheTypeK)),
+			cacheTypeV:    mkInput("f16", normalizeCacheTypeSelection(cfg.CacheTypeV)),
 			stopSequence:  mkInput("例如 <end_of_turn>", cfg.StopSequence),
 			temperature:   mkInput("留空使用默认值", cfg.Temp),
 			topK:          mkInput("留空使用默认值", cfg.TopK),
 			topP:          mkInput("留空使用默认值", cfg.TopP),
 			repeatPenalty: mkInput("留空使用默认值", cfg.RepeatPenalty),
 		},
-		ctxIndex:          cfg.CtxIndex,
-		overflowMode:      cfg.OverflowMode,
-		swaFull:           cfg.SWAFull,
-		flashAttn:         cfg.FlashAttn,
-		cfg:               cfg,
-		focus:             fieldModel,
-		favorites:         cfg.Favorites,
-		activeModelPath:   cfg.Model,
-		modelIndex:        -1,
-		nextInstanceID:    1,
-		instanceLoggers:   map[int]*instanceLogger{},
-		benchmarkResults:  map[int]benchmarkMeasurement{},
-		systemMemoryBytes: detectSystemMemoryBytes(),
+		ctxIndex:             cfg.CtxIndex,
+		launchMode:           cfg.LaunchMode,
+		overflowMode:         cfg.OverflowMode,
+		swaFull:              cfg.SWAFull,
+		flashAttn:            cfg.FlashAttn,
+		cfg:                  cfg,
+		focus:                fieldModel,
+		favorites:            cfg.Favorites,
+		activeModelPath:      cfg.Model,
+		modelIndex:           -1,
+		nextInstanceID:       1,
+		instanceLoggers:      map[int]*instanceLogger{},
+		benchmarkResults:     map[int]benchmarkMeasurement{},
+		benchmarkPresetIndex: 0,
+		systemMemoryBytes:    detectSystemMemoryBytes(),
 	}
 	m.playgroundInput = mkInput("输入一条提示词后按 Enter 发送", "")
 	m.playgroundInput.Width = 80
@@ -834,6 +1330,8 @@ func initialModel() *model {
 	m.inputs.port.Width = 10
 	m.inputs.ngl.Width = 10
 	m.inputs.parallel.Width = 10
+	m.inputs.batchSize.Width = 10
+	m.inputs.ubatchSize.Width = 10
 	m.inputs.threads.Width = 10
 	m.inputs.threadsBatch.Width = 10
 	m.inputs.cacheTypeK.Width = 10
@@ -866,8 +1364,8 @@ func (m *model) queueMetadataLoad() tea.Cmd {
 		m.currentMMProjPath = ""
 		m.metadataErr = ""
 		m.metadataLoading = false
-		m.inputs.cacheTypeK.SetValue("auto")
-		m.inputs.cacheTypeV.SetValue("auto")
+		m.inputs.cacheTypeK.SetValue("f16")
+		m.inputs.cacheTypeV.SetValue("f16")
 		m.inputs.stopSequence.SetValue("")
 		m.inputs.temperature.SetValue("")
 		m.inputs.topK.SetValue("")
@@ -881,8 +1379,8 @@ func (m *model) queueMetadataLoad() tea.Cmd {
 		m.currentMMProjPath = ""
 		m.metadataErr = ""
 		m.metadataLoading = false
-		m.inputs.cacheTypeK.SetValue("auto")
-		m.inputs.cacheTypeV.SetValue("auto")
+		m.inputs.cacheTypeK.SetValue("f16")
+		m.inputs.cacheTypeV.SetValue("f16")
 		m.inputs.stopSequence.SetValue("")
 		m.inputs.temperature.SetValue("")
 		m.inputs.topK.SetValue("")
@@ -918,21 +1416,6 @@ func (m *model) queueMetadataLoad() tea.Cmd {
 func (m *model) applyMetadata(meta modelMetadata) {
 	m.metadata = meta
 	m.metadataErr = ""
-	if !m.profileLoaded || strings.TrimSpace(m.inputs.stopSequence.Value()) == "" {
-		m.inputs.stopSequence.SetValue(meta.StopSequence)
-	}
-	if !m.profileLoaded || strings.TrimSpace(m.inputs.temperature.Value()) == "" {
-		m.inputs.temperature.SetValue(meta.RecommendedTemp)
-	}
-	if !m.profileLoaded || strings.TrimSpace(m.inputs.topK.Value()) == "" {
-		m.inputs.topK.SetValue(meta.RecommendedTopK)
-	}
-	if !m.profileLoaded || strings.TrimSpace(m.inputs.topP.Value()) == "" {
-		m.inputs.topP.SetValue(meta.RecommendedTopP)
-	}
-	if !m.profileLoaded || strings.TrimSpace(m.inputs.repeatPenalty.Value()) == "" {
-		m.inputs.repeatPenalty.SetValue(meta.RecommendedRepeat)
-	}
 	if meta.ContextLength > 0 && !m.profileLoaded {
 		bestIdx := -1
 		for i, size := range ctxSizes {
@@ -952,10 +1435,13 @@ func (m *model) applyMetadata(meta modelMetadata) {
 
 func (m *model) currentProfile() modelProfile {
 	return modelProfile{
+		LaunchMode:    m.launchMode,
 		Host:          m.inputs.host.Value(),
 		Port:          m.inputs.port.Value(),
 		NGL:           m.inputs.ngl.Value(),
 		Parallel:      m.inputs.parallel.Value(),
+		BatchSize:     m.inputs.batchSize.Value(),
+		UBatchSize:    m.inputs.ubatchSize.Value(),
 		Threads:       m.inputs.threads.Value(),
 		ThreadsBatch:  m.inputs.threadsBatch.Value(),
 		CacheTypeK:    m.inputs.cacheTypeK.Value(),
@@ -973,14 +1459,17 @@ func (m *model) currentProfile() modelProfile {
 }
 
 func (m *model) applyProfile(profile modelProfile) {
+	m.launchMode = normalizeLaunchMode(profile.LaunchMode)
 	m.inputs.host.SetValue(profile.Host)
 	m.inputs.port.SetValue(profile.Port)
 	m.inputs.ngl.SetValue(profile.NGL)
 	m.inputs.parallel.SetValue(profile.Parallel)
+	m.inputs.batchSize.SetValue(profile.BatchSize)
+	m.inputs.ubatchSize.SetValue(profile.UBatchSize)
 	m.inputs.threads.SetValue(profile.Threads)
 	m.inputs.threadsBatch.SetValue(profile.ThreadsBatch)
-	m.inputs.cacheTypeK.SetValue(profile.CacheTypeK)
-	m.inputs.cacheTypeV.SetValue(profile.CacheTypeV)
+	m.inputs.cacheTypeK.SetValue(normalizeCacheTypeSelection(profile.CacheTypeK))
+	m.inputs.cacheTypeV.SetValue(normalizeCacheTypeSelection(profile.CacheTypeV))
 	m.inputs.stopSequence.SetValue(profile.StopSequence)
 	m.inputs.temperature.SetValue(profile.Temp)
 	m.inputs.topK.SetValue(profile.TopK)
@@ -1040,6 +1529,72 @@ func (m *model) currentConfig() config {
 		cfg.Profiles[cfg.Model] = m.currentProfile()
 	}
 	return cfg
+}
+
+func (m *model) persistAutotuneRecommendation(recommendation autotuneRecommendation) {
+	if recommendation.ModelPath == "" || recommendation.ProfileKey == "" {
+		return
+	}
+	if m.cfg.AutotuneRecommendations == nil {
+		m.cfg.AutotuneRecommendations = map[string]autotuneRecommendation{}
+	}
+	m.cfg.AutotuneRecommendations[autotuneRecommendationKey(recommendation.ModelPath, recommendation.ProfileKey)] = recommendation
+	saveConfig(m.currentConfig())
+}
+
+func (m *model) currentAutotuneRecommendation() (autotuneRecommendation, bool) {
+	modelPath := strings.TrimSpace(m.inputs.model.Value())
+	if modelPath == "" {
+		return autotuneRecommendation{}, false
+	}
+	profileKey := m.currentAutotuneProfile().Key
+	recommendation, ok := m.cfg.AutotuneRecommendations[autotuneRecommendationKey(modelPath, profileKey)]
+	return recommendation, ok
+}
+
+func (m *model) currentBenchmarkContext() (benchmarkContext, bool) {
+	modelPath := strings.TrimSpace(m.inputs.model.Value())
+	if modelPath == "" {
+		return benchmarkContext{}, false
+	}
+	return m.latestBenchmarkContext(modelPath, m.currentBenchmarkPreset().Key)
+}
+
+func (m *model) benchmarkContextSummary() string {
+	context, ok := m.currentBenchmarkContext()
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf("最近基准：%s | ctx=%d cache-k=%s cache-v=%s | PP %.2fs / TG %.2fs / TPS %.1f tok/s", fallbackBenchmarkValue(context.TemplateName), context.Spec.CtxSize, fallbackBenchmarkValue(context.Spec.CacheTypeK), fallbackBenchmarkValue(context.Spec.CacheTypeV), context.Result.PPDuration.Seconds(), context.Result.TGDuration.Seconds(), context.Result.TokensPerSecond)
+}
+
+func formatBenchmarkMeasurementSummary(label string, spec LaunchSpec, result benchmarkMeasurement) string {
+	return fmt.Sprintf("%s：ctx=%d cache-k=%s cache-v=%s | PP %.2fs / TG %.2fs / TPS %.1f tok/s", label, spec.CtxSize, fallbackBenchmarkValue(spec.CacheTypeK), fallbackBenchmarkValue(spec.CacheTypeV), result.PPDuration.Seconds(), result.TGDuration.Seconds(), result.TokensPerSecond)
+}
+
+func (m *model) benchmarkComparisonView() string {
+	inst := m.selectedManagedInstance()
+	if inst == nil {
+		return ""
+	}
+	currentResult, ok := m.benchmarkResults[inst.ID]
+	if !ok {
+		return ""
+	}
+	lines := []string{favStyle.Render("配置 / 结果对照")}
+	lines = append(lines, hintStyle.Render(formatBenchmarkMeasurementSummary("当前结果", inst.Spec, currentResult)))
+	if context, ok := m.currentBenchmarkContext(); ok {
+		lines = append(lines, hintStyle.Render(formatBenchmarkMeasurementSummary("最近结果", context.Spec, context.Result)))
+		deltaPP := currentResult.PPDuration.Seconds() - context.Result.PPDuration.Seconds()
+		deltaTG := currentResult.TGDuration.Seconds() - context.Result.TGDuration.Seconds()
+		deltaTPS := currentResult.TokensPerSecond - context.Result.TokensPerSecond
+		lines = append(lines, hintStyle.Render(fmt.Sprintf("差异：ΔPP %+0.2fs | ΔTG %+0.2fs | ΔTPS %+0.1f tok/s", deltaPP, deltaTG, deltaTPS)))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (m *model) currentAutoValueRecommendation() (autotuneRecommendation, bool) {
+	return m.currentAutotuneRecommendation()
 }
 
 func (m *model) addFavorite() {
@@ -1115,6 +1670,7 @@ func runStartupHealthCheck(instanceID int, host, port string) tea.Cmd {
 					ready:      true,
 					status:     "API 就绪",
 					lines:      lines,
+					modelIDs:   modelIDsFromHealthLines(lines),
 				}
 			} else {
 				lastErr = err
@@ -1196,6 +1752,28 @@ func tryStartupHealthCheck(client *http.Client, baseURL string) ([]string, error
 	return lines, nil
 }
 
+func modelIDsFromHealthLines(lines []string) []string {
+	for _, line := range lines {
+		if !strings.HasPrefix(line, "模型ID: ") {
+			continue
+		}
+		raw := strings.TrimSpace(strings.TrimPrefix(line, "模型ID: "))
+		if raw == "" {
+			return nil
+		}
+		parts := strings.Split(raw, ",")
+		ids := make([]string, 0, len(parts))
+		for _, part := range parts {
+			id := strings.TrimSpace(part)
+			if id != "" {
+				ids = append(ids, id)
+			}
+		}
+		return ids
+	}
+	return nil
+}
+
 func shellQuote(value string) string {
 	if value == "" {
 		return "''"
@@ -1270,7 +1848,7 @@ func (m *model) exportCurlCommand() string {
 	spec := m.resolvedLaunchSpec()
 	baseURL := healthCheckBaseURL(spec.Host, spec.Port)
 	body := map[string]any{
-		"model": spec.ModelPath,
+		"model": m.selectedAPIModelID(),
 		"messages": []map[string]string{{
 			"role":    "user",
 			"content": "你好，请简单介绍一下你自己。",
@@ -1316,10 +1894,38 @@ func (m *model) exportCommandsToLog() {
 	if templatePath != "" {
 		lines = append(lines, "", "聊天模板文件：", templatePath)
 	}
+	if jsonPath, csvPath, err := exportBenchmarkResults(m.benchmarkResults, m.instances, time.Now()); err != nil {
+		m.err = "导出测速结果失败"
+		lines = append(lines, "", "导出测速结果失败：", err.Error())
+	} else if jsonPath != "" && csvPath != "" {
+		lines = append(lines, "", "导出测速结果(JSON)：", jsonPath, "", "导出测速结果(CSV)：", csvPath)
+	}
 	m.logLines = append(m.logLines, lines...)
 	m.viewport.SetContent(strings.Join(m.logLines, "\n"))
 	m.viewport.GotoBottom()
+	if m.err == "导出测速结果失败" {
+		return
+	}
 	m.err = ""
+}
+
+func (m *model) exportBenchmarkResultsToLog() {
+	jsonPath, csvPath, err := exportBenchmarkResults(m.benchmarkResults, m.instances, time.Now())
+	if err != nil {
+		m.err = "导出测速结果失败"
+		m.logLines = append(m.logLines, "", "导出测速结果失败：", err.Error())
+		m.viewport.SetContent(strings.Join(m.logLines, "\n"))
+		m.viewport.GotoBottom()
+		return
+	}
+	if jsonPath == "" || csvPath == "" {
+		m.err = "当前没有可导出的测速结果"
+		return
+	}
+	m.err = ""
+	m.logLines = append(m.logLines, "", "导出测速结果(JSON)：", jsonPath, "", "导出测速结果(CSV)：", csvPath)
+	m.viewport.SetContent(strings.Join(m.logLines, "\n"))
+	m.viewport.GotoBottom()
 }
 
 func copyTextToClipboard(text string) error {
@@ -1450,6 +2056,19 @@ func (m *model) validateInputs() error {
 	if err := validateAutoIntField("并发预测", m.inputs.parallel.Value(), 1); err != nil {
 		return err
 	}
+	if err := validateAutoIntField("批处理大小", m.inputs.batchSize.Value(), 1); err != nil {
+		return err
+	}
+	if err := validateAutoIntField("物理批处理大小", m.inputs.ubatchSize.Value(), 1); err != nil {
+		return err
+	}
+	batchSize, err := strconv.Atoi(strings.TrimSpace(m.resolvedBatchSize()))
+	if err == nil {
+		ubatchSize, err := strconv.Atoi(strings.TrimSpace(m.resolvedUBatchSize()))
+		if err == nil && ubatchSize > batchSize {
+			return fmt.Errorf("物理批处理大小不能大于批处理大小")
+		}
+	}
 	if err := validateAutoIntField("CPU线程", m.inputs.threads.Value(), 1); err != nil {
 		return err
 	}
@@ -1512,6 +2131,19 @@ func (m *model) stopAllInstances() {
 	}
 }
 
+func (m *model) moveSelectedInstance(delta int) {
+	if len(m.instances) == 0 || delta == 0 {
+		return
+	}
+	m.selectedInstance += delta
+	if m.selectedInstance < 0 {
+		m.selectedInstance = 0
+	}
+	if m.selectedInstance >= len(m.instances) {
+		m.selectedInstance = len(m.instances) - 1
+	}
+}
+
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmds []tea.Cmd
 
@@ -1533,12 +2165,27 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case logLineMsg:
+		m.applyRuntimeValidationFromLogLine(string(msg))
 		m.logLines = append(m.logLines, string(msg))
 		m.viewport.SetContent(strings.Join(m.logLines, "\n"))
 		m.viewport.GotoBottom()
 		return m, nil
 
 	case processExitMsg:
+		if m.autotuneActive && m.autotuneSession != nil && msg.instanceID == m.autotuneSession.ActiveInstanceID {
+			result := autotuneRunResult{
+				Candidate:       m.autotuneSession.Candidates[m.autotuneSession.CandidateIndex],
+				FailureReason:   "实例进程异常退出",
+				LaunchSucceeded: false,
+			}
+			result.Score = scoreAutotuneResult(result)
+			m.autotuneSession.Results = append(m.autotuneSession.Results, result)
+			m.autotuneSession.ActiveInstanceID = 0
+			m.autotuneSession.CandidateIndex++
+			if nextCmd := m.startNextAutotuneCandidate(); nextCmd != nil {
+				return m, nextCmd
+			}
+		}
 		exitMsg := fmt.Sprintf("实例#%d 进程已退出", msg.instanceID)
 		if msg.err != nil {
 			exitMsg = fmt.Sprintf("实例#%d 进程已退出：%s", msg.instanceID, msg.err)
@@ -1547,6 +2194,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			inst.cmd = nil
 			inst.Status = "已停止"
 			inst.HealthStatus = "未运行"
+			if msg.err != nil {
+				markInstanceStartupFailed(inst, "实例进程异常退出")
+			}
 		})
 		m.writeInstanceLog(msg.instanceID, exitMsg)
 		m.logLines = append(m.logLines, "", exitMsg)
@@ -1559,6 +2209,13 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			inst.HealthStatus = msg.status
 			if msg.ready {
 				inst.Status = "运行中"
+			}
+			if modelID := primaryModelID(msg.modelIDs); modelID != "" {
+				inst.BackendModelID = modelID
+				inst.Spec.BackendModelID = modelID
+			}
+			if !msg.ready && msg.err != nil {
+				markInstanceStartupFailed(inst, "API 健康检查失败")
 			}
 		})
 		if !msg.ready && msg.err != nil {
@@ -1575,6 +2232,29 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.ready {
 			m.err = ""
+		}
+		if m.autotuneActive && m.autotuneSession != nil && msg.instanceID == m.autotuneSession.ActiveInstanceID {
+			if msg.ready {
+				m.benchmarkResults = map[int]benchmarkMeasurement{}
+				m.benchmarkQueue = nil
+				return m, m.startBenchmarkFor(msg.instanceID)
+			}
+			result := autotuneRunResult{
+				Candidate:       m.autotuneSession.Candidates[m.autotuneSession.CandidateIndex],
+				LaunchSucceeded: true,
+				HealthSucceeded: false,
+				FailureReason:   "健康检查失败",
+			}
+			if inst := m.managedInstanceByID(msg.instanceID); inst != nil {
+				result.Validation = inst.Validation
+			}
+			result.Score = scoreAutotuneResult(result)
+			m.autotuneSession.Results = append(m.autotuneSession.Results, result)
+			m.stopAutotuneInstance(msg.instanceID)
+			m.autotuneSession.CandidateIndex++
+			if nextCmd := m.startNextAutotuneCandidate(); nextCmd != nil {
+				return m, nextCmd
+			}
 		}
 		return m, nil
 
@@ -1599,6 +2279,17 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.err == nil {
 			m.err = ""
+			if inst := m.managedInstanceByID(msg.instanceID); inst != nil {
+				m.saveBenchmarkContext(makeBenchmarkContext(*inst, msg.result, time.Now()))
+			}
+		}
+		if m.autotuneActive && m.autotuneSession != nil && msg.instanceID == m.autotuneSession.ActiveInstanceID {
+			m.recordAutotuneResult(msg.instanceID, msg.result, msg.err)
+			m.stopAutotuneInstance(msg.instanceID)
+			m.autotuneSession.CandidateIndex++
+			if nextCmd := m.startNextAutotuneCandidate(); nextCmd != nil {
+				return m, nextCmd
+			}
 		}
 		if len(m.benchmarkQueue) > 0 {
 			nextID := m.benchmarkQueue[0]
@@ -1673,6 +2364,9 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case "ctrl+e":
 			m.exportCommandsToLog()
 			return m, nil
+		case "ctrl+r":
+			m.exportBenchmarkResultsToLog()
+			return m, nil
 		case "ctrl+w":
 			name, err := m.saveCurrentInstancesAsWorkflow()
 			if err != nil {
@@ -1710,6 +2404,17 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.playgroundInput.Blur()
 			}
 			return m, nil
+		case "ctrl+u":
+			if m.autotuneActive {
+				m.err = "已有自动调优任务进行中"
+				return m, nil
+			}
+			return m, m.startAutotuneForSelectedModel()
+		case "ctrl+a":
+			m.applyBestAutotuneCandidate()
+			return m, nil
+		case "ctrl+l":
+			return m, m.replayLatestBenchmarkContext()
 		case "ctrl+t":
 			if m.benchmarkActive {
 				m.err = "已有测速任务进行中"
@@ -1898,6 +2603,24 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			return m, nil
+		case fieldCacheTypeK:
+			switch key {
+			case "left", "h", "down":
+				m.inputs.cacheTypeK.SetValue(cycleCacheType(m.inputs.cacheTypeK.Value(), -1))
+				return m, nil
+			case "right", "l", "up":
+				m.inputs.cacheTypeK.SetValue(cycleCacheType(m.inputs.cacheTypeK.Value(), 1))
+				return m, nil
+			}
+		case fieldCacheTypeV:
+			switch key {
+			case "left", "h", "down":
+				m.inputs.cacheTypeV.SetValue(cycleCacheType(m.inputs.cacheTypeV.Value(), -1))
+				return m, nil
+			case "right", "l", "up":
+				m.inputs.cacheTypeV.SetValue(cycleCacheType(m.inputs.cacheTypeV.Value(), 1))
+				return m, nil
+			}
 		case fieldOverflowMode:
 			if key == "enter" || key == " " || key == "left" || key == "right" || key == "up" || key == "down" {
 				if m.overflowMode == "reject" {
@@ -1905,6 +2628,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				} else {
 					m.overflowMode = "reject"
 				}
+				return m, nil
+			}
+		case fieldLaunchMode:
+			if key == "enter" || key == " " || key == "left" || key == "right" || key == "up" || key == "down" {
+				m.launchMode = toggleLaunchMode(m.launchMode)
 				return m, nil
 			}
 		case fieldSWAFull:
@@ -1917,18 +2645,27 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.flashAttn = !m.flashAttn
 				return m, nil
 			}
+		case fieldBenchmarkPreset:
+			switch key {
+			case "left", "h", "down":
+				m.benchmarkPresetIndex = cycleBenchmarkPresetIndex(m.benchmarkPresetIndex, -1)
+				return m, nil
+			case "right", "l", "up":
+				m.benchmarkPresetIndex = cycleBenchmarkPresetIndex(m.benchmarkPresetIndex, 1)
+				return m, nil
+			}
 		case fieldInstances:
 			if len(m.instances) == 0 {
 				return m, nil
 			}
 			switch key {
 			case "up", "k":
-				if m.selectedInstance > 0 {
-					m.selectedInstance--
-				}
+				m.moveSelectedInstance(-1)
 			case "down", "j":
-				if m.selectedInstance < len(m.instances)-1 {
-					m.selectedInstance++
+				m.moveSelectedInstance(1)
+			case "enter", "x":
+				if inst := m.selectedRunningInstance(); inst != nil {
+					m.stopInstance(inst.ID)
 				}
 			}
 			return m, nil
@@ -1938,7 +2675,14 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				return m, cmd
 			}
 		case fieldStop:
-			if key == "enter" {
+			switch key {
+			case "up", "k":
+				m.moveSelectedInstance(-1)
+				return m, nil
+			case "down", "j":
+				m.moveSelectedInstance(1)
+				return m, nil
+			case "enter":
 				if inst := m.selectedRunningInstance(); inst != nil {
 					m.stopInstance(inst.ID)
 				}
@@ -1949,7 +2693,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	// Update focused text input
 	inputs := m.inputs.list()
-	if m.focus >= 0 && m.focus < len(inputs) {
+	if m.focus >= 0 && m.focus < len(inputs) && m.focus != fieldCacheTypeK && m.focus != fieldCacheTypeV {
 		var cmd tea.Cmd
 		*inputs[m.focus], cmd = inputs[m.focus].Update(msg)
 		cmds = append(cmds, cmd)
@@ -2067,11 +2811,17 @@ func (m *model) View() string {
 			}
 			top.WriteString("  " + labelStyle.Render("") + hintStyle.Render(" "+strings.Join(parts, "  ")) + "\n")
 		}
-		for _, warning := range m.riskWarnings() {
+		for _, warning := range m.effectiveRiskWarnings() {
 			top.WriteString("  " + labelStyle.Render("") + warnStyle.Render(" 风险提示："+warning) + "\n")
 		}
 		if summary := m.autoTuningSummary(); summary != "" {
 			top.WriteString("  " + labelStyle.Render("") + hintStyle.Render(" "+summary) + "\n")
+		}
+		if summary := m.benchmarkContextSummary(); summary != "" {
+			top.WriteString("  " + labelStyle.Render("") + hintStyle.Render(" "+summary) + "\n")
+		}
+		if recommendation, ok := m.currentAutotuneRecommendation(); ok {
+			top.WriteString("  " + labelStyle.Render("") + hintStyle.Render(" 历史推荐："+recommendation.Summary) + "\n")
 		}
 	}
 
@@ -2085,10 +2835,12 @@ func (m *model) View() string {
 		{"端口", m.inputs.port.View(), fieldPort},
 		{"GPU层", m.inputs.ngl.View(), fieldNGL},
 		{"并发预测", m.inputs.parallel.View(), fieldParallel},
+		{"批处理大小", m.inputs.batchSize.View(), fieldBatchSize},
+		{"物理批处理(高级)", m.inputs.ubatchSize.View(), fieldUBatchSize},
 		{"CPU线程", m.inputs.threads.View(), fieldThreads},
 		{"批处理线程", m.inputs.threadsBatch.View(), fieldThreadsBatch},
-		{"Cache-K", m.inputs.cacheTypeK.View(), fieldCacheTypeK},
-		{"Cache-V", m.inputs.cacheTypeV.View(), fieldCacheTypeV},
+		{"Cache-K", renderCacheTypeSelector(m.inputs.cacheTypeK.Value()), fieldCacheTypeK},
+		{"Cache-V", renderCacheTypeSelector(m.inputs.cacheTypeV.Value()), fieldCacheTypeV},
 		{"停止词", m.inputs.stopSequence.View(), fieldStopSequence},
 		{"温度", m.inputs.temperature.View(), fieldTemp},
 		{"Top-K", m.inputs.topK.View(), fieldTopK},
@@ -2104,6 +2856,19 @@ func (m *model) View() string {
 	}
 	if strings.TrimSpace(m.inputs.stopSequence.Value()) != "" {
 		top.WriteString("  " + labelStyle.Render("") + hintStyle.Render(" 停止词建议在 API 请求的 stop 字段中使用") + "\n")
+	}
+
+	// Context size selector
+	{
+		lbl := labelStyle.Render("启动模式")
+		if m.focus == fieldLaunchMode {
+			lbl = activeLabel.Render("启动模式")
+		}
+		tog := toggleOff.Render("[ 标准 ]")
+		if normalizeLaunchMode(m.launchMode) == launchModeMinimal {
+			tog = toggleOn.Render("[ 最少参数 ]")
+		}
+		top.WriteString("  " + lbl + tog + "\n")
 	}
 
 	// Context size selector
@@ -2160,6 +2925,17 @@ func (m *model) View() string {
 		top.WriteString("  " + lbl + tog + "\n")
 	}
 
+	// Benchmark preset selector
+	{
+		preset := m.currentBenchmarkPreset()
+		lbl := labelStyle.Render("测速模板")
+		if m.focus == fieldBenchmarkPreset {
+			lbl = activeLabel.Render("测速模板")
+		}
+		top.WriteString("  " + lbl + hintStyle.Render(preset.Name) + "\n")
+		top.WriteString("  " + labelStyle.Render("") + hintStyle.Render(" "+preset.Description) + "\n")
+	}
+
 	// Managed instances
 	{
 		lbl := labelStyle.Render("实例列表")
@@ -2186,9 +2962,24 @@ func (m *model) View() string {
 				if inst.Benchmark != "" {
 					statusText += " / " + inst.Benchmark
 				}
+				if inst.BackendModelID != "" {
+					statusText += " / 模型ID: " + inst.BackendModelID
+				}
 				line := fmt.Sprintf("#%d  %s  %s:%s  %s", inst.ID, inst.DisplayName, inst.Host, inst.Port, statusText)
 				top.WriteString(prefix + style.Render(line) + "\n")
 			}
+		}
+	}
+	if details := m.selectedBenchmarkDetailsView(); details != "" {
+		top.WriteString("\n")
+		for _, line := range strings.Split(details, "\n") {
+			top.WriteString("  " + line + "\n")
+		}
+	}
+	if comparison := m.benchmarkComparisonView(); comparison != "" {
+		top.WriteString("\n")
+		for _, line := range strings.Split(comparison, "\n") {
+			top.WriteString("  " + line + "\n")
 		}
 	}
 
@@ -2232,11 +3023,20 @@ func (m *model) View() string {
 	if m.focus == fieldCtx {
 		help += "  左/右: 选择"
 	}
+	if m.focus == fieldLaunchMode {
+		help += "  左/右: 切换"
+	}
+	if m.focus == fieldCacheTypeK || m.focus == fieldCacheTypeV {
+		help += "  左/右: 选择缓存类型"
+	}
+	if m.focus == fieldBenchmarkPreset {
+		help += "  左/右: 切换测速模板"
+	}
 	if m.focus == fieldInstances && len(m.instances) > 0 {
 		help += "  上/下: 选择实例"
 	}
-	help += "  ctrl+e: 导出命令  ctrl+y: 复制日志  ctrl+t: 单实例测速  ctrl+b: 批量测速  ctrl+p: Playground  ctrl+w: 保存工作流  ctrl+g: 工作流面板  ctrl+c: 退出"
-	helpLine := "  " + helpStyle.Render(help)
+	help += "  ctrl+e: 导出命令  ctrl+r: 导出测速结果  ctrl+u: 自动调优  ctrl+a: 应用最佳参数  ctrl+l: 复跑最近基准  ctrl+y: 复制日志  ctrl+t: 单实例测速  ctrl+b: 批量测速  ctrl+p: Playground  ctrl+w: 保存工作流  ctrl+g: 工作流面板  ctrl+c: 退出"
+	helpLine := renderWrappedHelpLine(help, m.width)
 
 	// Favorites overlay
 	overlay := ""

@@ -10,26 +10,30 @@ import (
 )
 
 type LaunchSpec struct {
-	ModelPath     string `json:"model_path"`
-	Host          string `json:"host"`
-	Port          string `json:"port"`
-	NGL           string `json:"ngl"`
-	Parallel      string `json:"parallel"`
-	Threads       string `json:"threads"`
-	ThreadsBatch  string `json:"threads_batch"`
-	CacheTypeK    string `json:"cache_type_k"`
-	CacheTypeV    string `json:"cache_type_v"`
-	CtxSize       int    `json:"ctx_size"`
-	OverflowMode  string `json:"overflow_mode"`
-	StopSequence  string `json:"stop_sequence"`
-	Temperature   string `json:"temperature"`
-	TopK          string `json:"top_k"`
-	TopP          string `json:"top_p"`
-	RepeatPenalty string `json:"repeat_penalty"`
-	MMProjPath    string `json:"mmproj_path"`
-	ChatTemplate  string `json:"chat_template"`
-	SWAFull       bool   `json:"swa_full"`
-	FlashAttn     bool   `json:"flash_attn"`
+	ModelPath      string `json:"model_path"`
+	BackendModelID string `json:"backend_model_id,omitempty"`
+	LaunchMode     string `json:"launch_mode"`
+	Host           string `json:"host"`
+	Port           string `json:"port"`
+	NGL            string `json:"ngl"`
+	Parallel       string `json:"parallel"`
+	BatchSize      string `json:"batch_size"`
+	UBatchSize     string `json:"ubatch_size"`
+	Threads        string `json:"threads"`
+	ThreadsBatch   string `json:"threads_batch"`
+	CacheTypeK     string `json:"cache_type_k"`
+	CacheTypeV     string `json:"cache_type_v"`
+	CtxSize        int    `json:"ctx_size"`
+	OverflowMode   string `json:"overflow_mode"`
+	StopSequence   string `json:"stop_sequence"`
+	Temperature    string `json:"temperature"`
+	TopK           string `json:"top_k"`
+	TopP           string `json:"top_p"`
+	RepeatPenalty  string `json:"repeat_penalty"`
+	MMProjPath     string `json:"mmproj_path"`
+	ChatTemplate   string `json:"chat_template"`
+	SWAFull        bool   `json:"swa_full"`
+	FlashAttn      bool   `json:"flash_attn"`
 }
 
 func (s LaunchSpec) commandArgs() []string {
@@ -38,10 +42,22 @@ func (s LaunchSpec) commandArgs() []string {
 		"--host", s.Host,
 		"--port", s.Port,
 		"-ngl", s.NGL,
-		"--parallel", s.Parallel,
-		"--threads", s.Threads,
-		"--threads-batch", s.ThreadsBatch,
 		"-c", strconv.Itoa(s.CtxSize),
+	}
+	if s.Parallel != "" {
+		args = append(args, "--parallel", s.Parallel)
+	}
+	if s.BatchSize != "" {
+		args = append(args, "--batch-size", s.BatchSize)
+	}
+	if s.UBatchSize != "" {
+		args = append(args, "--ubatch-size", s.UBatchSize)
+	}
+	if s.Threads != "" {
+		args = append(args, "--threads", s.Threads)
+	}
+	if s.ThreadsBatch != "" {
+		args = append(args, "--threads-batch", s.ThreadsBatch)
 	}
 	if s.CacheTypeK != "" {
 		args = append(args, "--cache-type-k", s.CacheTypeK)
@@ -109,6 +125,14 @@ func resolveCacheType(value string) string {
 		return "f16"
 	}
 	return strings.TrimSpace(strings.ToLower(value))
+}
+
+func normalizeCacheTypeSelection(value string) string {
+	resolved := resolveCacheType(value)
+	if _, ok := allowedCacheTypes[resolved]; ok {
+		return resolved
+	}
+	return "f16"
 }
 
 func cacheTypeBytesPerElement(cacheType string) float64 {
@@ -220,6 +244,29 @@ func autoRecommendedParallel(meta modelMetadata, ctx int) int {
 	}
 }
 
+func autoRecommendedBatchSize(ctx int) int {
+	switch {
+	case ctx <= 0:
+		return 512
+	case ctx <= 512:
+		return ctx
+	case ctx <= 2048:
+		return ctx
+	default:
+		return 2048
+	}
+}
+
+func autoRecommendedUBatchSize(batchSize int) int {
+	if batchSize <= 0 {
+		return 512
+	}
+	if batchSize < 512 {
+		return batchSize
+	}
+	return 512
+}
+
 func autoRecommendedThreads(totalCPUs int, resolvedNGL int) int {
 	if totalCPUs <= 1 {
 		return 1
@@ -252,11 +299,41 @@ func autoRecommendedThreadsBatch(threads int) int {
 }
 
 func (m *model) resolvedCacheTypeK() string {
+	if normalizedAutoValue(m.inputs.cacheTypeK.Value()) {
+		if recommendation, ok := m.currentAutoValueRecommendation(); ok {
+			return normalizeCacheTypeSelection(recommendation.Candidate.CacheTypeK)
+		}
+	}
 	return resolveCacheType(m.inputs.cacheTypeK.Value())
 }
 
 func (m *model) resolvedCacheTypeV() string {
+	if normalizedAutoValue(m.inputs.cacheTypeV.Value()) {
+		if recommendation, ok := m.currentAutoValueRecommendation(); ok {
+			return normalizeCacheTypeSelection(recommendation.Candidate.CacheTypeV)
+		}
+	}
 	return resolveCacheType(m.inputs.cacheTypeV.Value())
+}
+
+func (m *model) recommendationSourceForCacheType(inputValue string) string {
+	if !normalizedAutoValue(inputValue) {
+		return "手动"
+	}
+	if _, ok := m.currentAutoValueRecommendation(); ok {
+		return "历史推荐"
+	}
+	return "经验"
+}
+
+func (m *model) recommendationSourceForNumericAuto(inputValue string) string {
+	if !normalizedAutoValue(inputValue) {
+		return "手动"
+	}
+	if _, ok := m.currentAutoValueRecommendation(); ok {
+		return "历史推荐"
+	}
+	return "经验"
 }
 
 func (m *model) estimatedKVCacheGiB() float64 {
@@ -304,6 +381,11 @@ func (m *model) resolvedNGL() string {
 	if !normalizedAutoValue(value) {
 		return strings.TrimSpace(value)
 	}
+	if recommendation, ok := m.currentAutoValueRecommendation(); ok {
+		if resolved := strings.TrimSpace(recommendation.Candidate.NGL); resolved != "" {
+			return resolved
+		}
+	}
 	ctx := m.currentCtxSize()
 	ngl := autoRecommendedNGL(m.metadata, ctx, m.systemMemoryBytes)
 	return strconv.Itoa(ngl)
@@ -313,6 +395,11 @@ func (m *model) resolvedParallel() string {
 	value := m.inputs.parallel.Value()
 	if !normalizedAutoValue(value) {
 		return strings.TrimSpace(value)
+	}
+	if recommendation, ok := m.currentAutoValueRecommendation(); ok {
+		if resolved := strings.TrimSpace(recommendation.Candidate.Parallel); resolved != "" {
+			return resolved
+		}
 	}
 	parallel := autoRecommendedParallel(m.metadata, m.currentCtxSize())
 	return strconv.Itoa(parallel)
@@ -328,6 +415,39 @@ func (m *model) resolvedThreads() string {
 	return strconv.Itoa(threads)
 }
 
+func (m *model) resolvedBatchSize() string {
+	value := m.inputs.batchSize.Value()
+	if !normalizedAutoValue(value) {
+		return strings.TrimSpace(value)
+	}
+	if recommendation, ok := m.currentAutoValueRecommendation(); ok {
+		if resolved := strings.TrimSpace(recommendation.Candidate.BatchSize); resolved != "" {
+			return resolved
+		}
+	}
+	return strconv.Itoa(autoRecommendedBatchSize(m.currentCtxSize()))
+}
+
+func (m *model) resolvedUBatchSize() string {
+	value := m.inputs.ubatchSize.Value()
+	batchSize, err := strconv.Atoi(strings.TrimSpace(m.resolvedBatchSize()))
+	if err != nil || batchSize < 1 {
+		batchSize = autoRecommendedBatchSize(m.currentCtxSize())
+	}
+	if !normalizedAutoValue(value) {
+		parsed, err := strconv.Atoi(strings.TrimSpace(value))
+		if err == nil && parsed > 0 {
+			return strconv.Itoa(parsed)
+		}
+	}
+	if recommendation, ok := m.currentAutoValueRecommendation(); ok {
+		if resolved := strings.TrimSpace(recommendation.Candidate.UBatchSize); resolved != "" {
+			return resolved
+		}
+	}
+	return strconv.Itoa(autoRecommendedUBatchSize(batchSize))
+}
+
 func (m *model) resolvedThreadsBatch() string {
 	value := m.inputs.threadsBatch.Value()
 	if !normalizedAutoValue(value) {
@@ -339,11 +459,24 @@ func (m *model) resolvedThreadsBatch() string {
 
 func (m *model) autoTuningSummary() string {
 	parts := make([]string, 0, 6)
+	parts = append(parts, "启动模式="+launchModeLabel(m.launchMode))
+	if normalizeLaunchMode(m.launchMode) == launchModeMinimal {
+		if mem := humanMemoryGiB(m.systemMemoryBytes); mem > 0 {
+			parts = append(parts, fmt.Sprintf("本机内存≈%.0fGB", mem))
+		}
+		return strings.Join(parts, "  ")
+	}
 	if normalizedAutoValue(m.inputs.ngl.Value()) {
-		parts = append(parts, "GPU层自动="+m.resolvedNGL())
+		parts = append(parts, fmt.Sprintf("GPU层自动=%s（%s）", m.resolvedNGL(), m.recommendationSourceForNumericAuto(m.inputs.ngl.Value())))
 	}
 	if normalizedAutoValue(m.inputs.parallel.Value()) {
-		parts = append(parts, "并发自动="+m.resolvedParallel())
+		parts = append(parts, fmt.Sprintf("并发自动=%s（%s）", m.resolvedParallel(), m.recommendationSourceForNumericAuto(m.inputs.parallel.Value())))
+	}
+	if normalizedAutoValue(m.inputs.batchSize.Value()) {
+		parts = append(parts, fmt.Sprintf("批处理大小自动=%s（%s）", m.resolvedBatchSize(), m.recommendationSourceForNumericAuto(m.inputs.batchSize.Value())))
+	}
+	if normalizedAutoValue(m.inputs.ubatchSize.Value()) {
+		parts = append(parts, fmt.Sprintf("物理批处理自动=%s（%s）", m.resolvedUBatchSize(), m.recommendationSourceForNumericAuto(m.inputs.ubatchSize.Value())))
 	}
 	if normalizedAutoValue(m.inputs.threads.Value()) {
 		parts = append(parts, "线程自动="+m.resolvedThreads())
@@ -352,10 +485,10 @@ func (m *model) autoTuningSummary() string {
 		parts = append(parts, "批处理线程自动="+m.resolvedThreadsBatch())
 	}
 	if normalizedAutoValue(m.inputs.cacheTypeK.Value()) {
-		parts = append(parts, "Cache-K自动="+m.resolvedCacheTypeK())
+		parts = append(parts, fmt.Sprintf("Cache-K自动=%s（%s）", m.resolvedCacheTypeK(), m.recommendationSourceForCacheType(m.inputs.cacheTypeK.Value())))
 	}
 	if normalizedAutoValue(m.inputs.cacheTypeV.Value()) {
-		parts = append(parts, "Cache-V自动="+m.resolvedCacheTypeV())
+		parts = append(parts, fmt.Sprintf("Cache-V自动=%s（%s）", m.resolvedCacheTypeV(), m.recommendationSourceForCacheType(m.inputs.cacheTypeV.Value())))
 	}
 	if mem := humanMemoryGiB(m.systemMemoryBytes); mem > 0 {
 		parts = append(parts, fmt.Sprintf("本机内存≈%.0fGB", mem))
@@ -364,12 +497,15 @@ func (m *model) autoTuningSummary() string {
 }
 
 func (m *model) resolvedLaunchSpec() LaunchSpec {
-	return LaunchSpec{
+	spec := LaunchSpec{
 		ModelPath:     m.inputs.model.Value(),
+		LaunchMode:    normalizeLaunchMode(m.launchMode),
 		Host:          m.inputs.host.Value(),
 		Port:          m.inputs.port.Value(),
 		NGL:           m.resolvedNGL(),
 		Parallel:      m.resolvedParallel(),
+		BatchSize:     m.resolvedBatchSize(),
+		UBatchSize:    m.resolvedUBatchSize(),
 		Threads:       m.resolvedThreads(),
 		ThreadsBatch:  m.resolvedThreadsBatch(),
 		CacheTypeK:    m.resolvedCacheTypeK(),
@@ -386,4 +522,20 @@ func (m *model) resolvedLaunchSpec() LaunchSpec {
 		SWAFull:       m.swaFull,
 		FlashAttn:     m.flashAttn,
 	}
+	if normalizeLaunchMode(m.launchMode) == launchModeMinimal {
+		spec.Parallel = ""
+		spec.BatchSize = ""
+		spec.UBatchSize = ""
+		spec.Threads = ""
+		spec.ThreadsBatch = ""
+		spec.CacheTypeK = ""
+		spec.CacheTypeV = ""
+		spec.StopSequence = ""
+		spec.Temperature = ""
+		spec.TopK = ""
+		spec.TopP = ""
+		spec.RepeatPenalty = ""
+		spec.ChatTemplate = ""
+	}
+	return spec
 }

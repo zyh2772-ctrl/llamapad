@@ -328,15 +328,12 @@ func fetchHFReadmeRecommendations(client *http.Client, repoID string) (modelMeta
 	return meta, nil
 }
 
-func inferStopSequence(chatTemplate, architecture string) string {
+func inferStopSequence(chatTemplate, _ string) string {
 	candidates := []string{"<end_of_turn>", "<|eot_id|>", "<|im_end|>", "</s>"}
 	for _, candidate := range candidates {
 		if strings.Contains(chatTemplate, candidate) {
 			return candidate
 		}
-	}
-	if strings.HasPrefix(strings.ToLower(architecture), "gemma") {
-		return "<end_of_turn>"
 	}
 	return ""
 }

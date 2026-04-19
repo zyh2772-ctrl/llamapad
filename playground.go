@@ -21,8 +21,12 @@ type playgroundResponseMsg struct {
 }
 
 func playgroundRequestBody(spec LaunchSpec, prompt string) []byte {
+	modelID := strings.TrimSpace(spec.BackendModelID)
+	if modelID == "" {
+		modelID = spec.ModelPath
+	}
 	body := map[string]any{
-		"model": spec.ModelPath,
+		"model": modelID,
 		"messages": []map[string]string{{
 			"role":    "user",
 			"content": prompt,
